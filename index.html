@@ -65,6 +65,12 @@ main{padding:16px 16px 0;max-width:620px;margin:0 auto}
 .brief{white-space:pre-wrap;font-size:12px;line-height:1.45;max-height:320px;overflow:auto;background:var(--surface2);border:1px solid var(--line);border-radius:10px;padding:10px;color:var(--ink2);margin-top:6px}
 #c-instr summary{list-style:none}#c-instr summary::-webkit-details-marker{display:none}
 .btn:disabled{opacity:.45}
+.steps{margin:12px 0 10px;padding-left:20px;display:grid;gap:10px;font-size:14px;line-height:1.45}
+.steps .btn{margin-left:4px;vertical-align:middle}
+a.btn{color:var(--ink);text-decoration:none;display:inline-flex;align-items:center}
+.steps a:not(.btn){color:var(--accent)}
+.topicrow{margin-top:6px;gap:8px;align-items:center}
+.topicrow code{flex:1;min-width:0;overflow-wrap:anywhere;font-size:13px;background:var(--surface2);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
 .seg{display:flex;gap:6px;background:var(--surface2);border:1px solid var(--line);border-radius:12px;padding:4px;margin-top:10px}
 .seg button{flex:1;min-height:40px;border-radius:9px;font-size:14px;font-weight:620;color:var(--ink2)}
 .seg button.on{background:var(--accent);color:var(--accent-ink)}
@@ -617,6 +623,7 @@ function beep(){
 function vib(p){if(S.settings.vibrate&&navigator.vibrate)try{navigator.vibrate(p)}catch(e){}}
 function startRest(sec,label){
   T.total=sec;T.end=Date.now()+sec*1000;T.running=true;
+  T.label=label||'Rest';T.seq='rest-'+Date.now().toString(36);T.n=0;T.sched=null;T.sent=false;T.quiet=false;
   $('#t-label').textContent=label||'Rest';
   $('#dock').classList.add('on');
   $('#timer').classList.remove('go');
@@ -626,7 +633,9 @@ function stopRest(){T.running=false;clearInterval(T.iv);$('#dock').classList.rem
 function tick(){
   var left=(T.end-Date.now())/1000,tm=$('#timer');
   if(left<=0){
-    if(T.running){T.running=false;beep();vib([260,110,260,110,400]);
+    if(T.running){T.running=false;
+      if(!T.quiet&&!(document.hidden&&T.sent)){beep();vib([260,110,260,110,400])}   /* ntfy rang (or is ringing) instead */
+      T.quiet=false;
       tm.classList.add('go');tm.classList.remove('low');
       $('#t-label').textContent='Go';$('#t-time').textContent='Next set';
       $('#ring-bar').setAttribute('stroke-dashoffset','0');$('#ring-pct').textContent='✓'}
@@ -639,6 +648,49 @@ function tick(){
   $('#ring-pct').textContent=Math.ceil(left);
   var C=138.2,frac=Math.max(0,Math.min(1,left/T.total));
   $('#ring-bar').setAttribute('stroke-dashoffset',String(C*(1-frac)))}
+
+/* ---------------- rest alerts outside the app ----------------
+   The phone pauses Lift Log soon after you switch apps or lock the screen, so the
+   in-app beep can't fire. When the app is hidden mid-rest we ask ntfy.sh to push a
+   notification at the exact end time (to the free ntfy app); coming back early cancels it.
+   Each trip away gets its own sequence ID; GET /<topic>/<id>/delete cancels a scheduled one. */
+var NTFY=window.LIFTLOG_NTFY||'https://ntfy.sh';
+function ntfyOn(){var n=S.settings.ntfy;return !!(n&&n.on&&n.topic)}
+function ntfyNewTopic(){   /* 16 random characters, about 80 bits: unguessable, so private enough */
+  var a='abcdefghijkmnpqrstuvwxyz23456789',s='liftlog-',r=new Uint8Array(16);
+  window.crypto.getRandomValues(r);
+  for(var i=0;i<r.length;i++)s+=a.charAt(r[i]%a.length);
+  return s}
+function ntfyURL(path,q){
+  var p=[];for(var k in q)if(q.hasOwnProperty(k))p.push(k+'='+encodeURIComponent(q[k]));
+  return NTFY+'/'+S.settings.ntfy.topic+path+(p.length?'?'+p.join('&'):'')}
+function ntfySend(url,body,keep){   /* plain-text POST, settings in the URL: no preflight, survives the page hiding */
+  return fetch(url,{method:'POST',body:body,mode:'cors',credentials:'omit',keepalive:!!keep})}
+function restMsg(){
+  var l=(T.label||'').replace(/^Rest\s*·\s*/,'');
+  if(/^after /.test(l))return l.slice(6)+' is done. On to the next exercise.';
+  return l&&l!=='Rest'?'Next set: '+l:'Time for your next set.'}
+function alertAway(){
+  if(!ntfyOn()||!T.running)return;
+  var nowS=Math.ceil(Date.now()/1000),at=Math.max(Math.ceil(T.end/1000),nowS+11);   /* ntfy needs 10s+ notice */
+  var seq=T.seq+'-'+(++T.n),url=ntfyURL(   /* new ID per trip away: a late cancel can't hit the next one */
+    '/'+seq,{delay:at,title:'Rest is over',priority:'high',tags:'stopwatch'}),body=restMsg();
+  T.sched=seq;T.sent=false;T.pub=null;
+  try{T.pub=ntfySend(url,body,true).then(function(r){if(r.ok&&T.sched===seq)T.sent=true}).catch(function(){})}
+  catch(e){try{if(navigator.sendBeacon(url,body))T.sent=true}catch(e2){}}}
+function alertBack(){
+  if(!T.sched)return;
+  var seq=T.sched;T.sched=null;
+  if(T.running&&Date.now()<T.end-1000){   /* back early: cancel, the in-app timer takes over */
+    var del=function(){try{fetch(ntfyURL('/'+seq+'/delete',{}),{mode:'cors',credentials:'omit'}).catch(function(){})}catch(e){}};
+    T.sent=false;
+    (T.pub||Promise.resolve()).then(del,del);   /* after the schedule lands, so a quick peek can't outrun it */
+    return}
+  if(T.sent&&T.running)T.quiet=true}   /* it already rang on the phone; don't ding twice */
+function ntfyTest(){
+  ntfySend(ntfyURL('',{title:'Lift Log',priority:'high',tags:'stopwatch'}),'Test ding. Rest alerts are working.')
+    .then(function(r){toast(r.ok?'Test sent. Your phone should ding.':'ntfy refused the test ('+r.status+')')})
+    .catch(function(){toast('Couldn’t reach ntfy. Check your connection.')})}
 
 /* ---------------- session ---------------- */
 function startSession(pid,did){
@@ -1107,6 +1159,38 @@ function renderHistory(){
     v.appendChild(c)})}
 
 /* ---------------- render: Settings ---------------- */
+function alertCard(){
+  var n=S.settings.ntfy||{},on=ntfyOn(),ua=navigator.userAgent||'';
+  var ios=/iPhone|iPad|iPod/.test(ua),android=/Android/.test(ua);
+  var c=ce('div','card');c.id='s-alerts';
+  c.appendChild(el('<div class="ctitle"><h3>Rest alerts outside the app</h3><span class="tiny">'+(on?'On':'Off')+'</span></div>'));
+  c.appendChild(el('<div class="tiny" style="margin-top:8px">Your phone pauses Lift Log when you switch apps or lock the screen, so the beep can’t play. With this on, the free <b>ntfy</b> app dings when rest ends, even if Lift Log is closed.</div>'));
+  if(!on){
+    var b=ce('button','btn pri wide');b.id='al-on';b.style.marginTop='12px';
+    b.textContent=n.topic?'Turn alerts back on':'Set up alerts';
+    b.onclick=function(){S.settings.ntfy={on:true,topic:n.topic||ntfyNewTopic()};save();renderSettings()};
+    c.appendChild(b);return c}
+  var t=n.topic,sub='ntfy://ntfy.sh/'+t+'?display=Lift%20Log';
+  var store=ios?'https://apps.apple.com/us/app/ntfy/id1625396347':'https://play.google.com/store/apps/details?id=io.heckel.ntfy';
+  var ol=ce('ol','steps');
+  ol.appendChild(el('<li>Install the free ntfy app. <a class="btn sm" id="al-get" target="_blank" rel="noopener" href="'+store+'">Get ntfy</a>'+
+    (!ios&&!android?' <a class="tiny" target="_blank" rel="noopener" href="https://apps.apple.com/us/app/ntfy/id1625396347">iPhone</a>':'')+'</li>'));
+  var li2=ce('li');
+  li2.appendChild(el('<span>'+(ios?'In ntfy, tap <b>+</b> and paste this topic name:':'Subscribe to your private topic. <a class="btn sm" id="al-sub" href="'+sub+'">Subscribe in ntfy</a>')+'</span>'));
+  var tr=ce('div','row topicrow');
+  tr.appendChild(el('<code id="al-topic">'+esc(t)+'</code>'));
+  var cp=ce('button','btn sm ghost');cp.id='al-copy';cp.textContent='Copy';
+  cp.onclick=function(){copyText(t).then(function(){toast('Topic copied')},function(){toast('Couldn’t copy. Select it and copy by hand.')})};
+  tr.appendChild(cp);li2.appendChild(tr);ol.appendChild(li2);
+  if(!ios)ol.appendChild(el('<li>In ntfy, open <b>Lift Log</b>, tap <b>⋮</b> and choose <b>Enable instant delivery</b>. Without it, alerts can arrive minutes late.</li>'));
+  var li4=el('<li>Send a test and listen for the ding. <button class="btn sm" id="al-test" type="button">Send test</button></li>');
+  li4.querySelector('button').onclick=ntfyTest;ol.appendChild(li4);
+  c.appendChild(ol);
+  c.appendChild(el('<div class="tiny">Only the topic name and the exercise name go to ntfy.sh. The topic is a random code, so no one else will see your alerts.</div>'));
+  var off=ce('button','btn ghost wide');off.id='al-off';off.style.marginTop='10px';off.textContent='Turn off';
+  off.onclick=function(){S.settings.ntfy.on=false;save();renderSettings();toast('Rest alerts off')};
+  c.appendChild(off);
+  return c}
 function renderSettings(){
   var v=$('#v-settings');v.innerHTML='';
   $('#hsub').textContent='Settings';
@@ -1145,6 +1229,7 @@ function renderSettings(){
     '<option value="0"'+(!S.settings.vibrate?' selected':'')+'>Off</option></select></label></div>'+
     '<div class="tiny">Phase defaults: Pre 90s · Phase I 3 min · Phase II 1 min · Phase III 30s. Tap any exercise to override it.</div>';
   v.appendChild(c2);
+  v.appendChild(alertCard());
 
   var c3=ce('div','card');
   c3.innerHTML='<div class="ctitle"><h3>Your data</h3></div>'+
@@ -1637,7 +1722,9 @@ $('#t-add').onclick=function(){T.end+=30000;if(!T.running){T.running=true;clearI
 $('#t-skip').onclick=stopRest;
 
 /* keep the clock honest after the screen sleeps */
-document.addEventListener('visibilitychange',function(){if(!document.hidden){tick();renderAll()}});
+document.addEventListener('visibilitychange',function(){
+  if(document.hidden){alertAway();return}
+  alertBack();tick();renderAll()});
 
 /* MAPS blueprint parser — shared by the PDF importer and the paste box.
    Input: array of reconstructed text lines. Output: {phases, warnings, skipped} */
