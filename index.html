@@ -1306,7 +1306,7 @@ $('#dlg').addEventListener('click',function(e){if(e.target===this)closeDlg()});
 /* ---------------- nav ---------------- */
 /* ---------------- AI Coach ----------------
    No API key and no pay-per-use: Lift Log writes a detailed coaching brief (the coach's instructions,
-   your program and recent lifts, and your question) and hands it to the Claude app, where your own
+   your program and recent lifts, and your question) and hands it to the AI app you choose (Claude or ChatGPT), where your own
    subscription answers it. Video form checks travel as numbered still frames. */
 var CK='liftlog.coach';
 var COACH_DEFAULT=[
@@ -1334,6 +1334,11 @@ var COACH_DEFAULT=[
 function coachGet(){var c=null;try{c=JSON.parse(localStorage.getItem(CK)||'null')}catch(e){}return (c&&typeof c==='object')?c:{}}
 function coachPut(c){try{localStorage.setItem(CK,JSON.stringify(c))}catch(e){}}
 function coachBrief(){var c=coachGet();return (c.brief&&c.brief.trim())?c.brief:COACH_DEFAULT}
+var AIS={
+  claude: {name:'Claude', link:function(t){return 'https://claude.ai/new?q='+encodeURIComponent(t)}, max:13500},
+  chatgpt:{name:'ChatGPT',link:function(t){return 'https://chatgpt.com/?q='+encodeURIComponent(t)}, max:9000}};
+function coachAI(){var a=coachGet().ai;return AIS[a]?a:'claude'}
+function aiName(){return AIS[coachAI()].name}
 
 var COACH_QS=[
   {id:'swap', label:'Swap an exercise',     sub:'Same muscles, different movement'},
@@ -1426,18 +1431,19 @@ function copyText(t){
   return new Promise(function(res,rej){try{var ta=ce('textarea');ta.value=t;document.body.appendChild(ta);ta.select();
     var ok=document.execCommand('copy');ta.remove();ok?res():rej()}catch(e){rej(e)}})}
 function openClaude(t){
-  if(t.length>13500){toast('Too long for a link. Use Send to Claude or Copy brief.');return}
-  window.open('https://claude.ai/new?q='+encodeURIComponent(t),'_blank','noopener')}
+  var A=AIS[coachAI()];
+  if(t.length>A.max){toast('Too long for a link. Use Send to '+A.name+' or Copy brief.');return}
+  window.open(A.link(t),'_blank','noopener')}
 function sendToClaude(){
   var t=coachPacket();
   copyText(t).catch(function(){});                 /* backup: the brief is on the clipboard if the app only takes the photos */
   var data={title:'Lift Log coach brief',text:t};
   if(COACH.frames.length){
     if(navigator.canShare&&navigator.canShare({files:COACH.frames}))data.files=COACH.frames;
-    else{toast('This phone can’t share photos from here. Use Save frames, then attach them in Claude.');return}}
+    else{toast('This phone can’t share photos from here. Use Save frames, then attach them in '+aiName()+'.');return}}
   if(!navigator.share){openClaude(t);return}
   navigator.share(data).then(function(){
-    toast(COACH.frames.length?'Sent. If Claude shows only the photos, paste: the brief is copied.':'Sent. Pick Claude to continue there.')
+    toast(COACH.frames.length?'Sent. If '+aiName()+' shows only the photos, paste: the brief is copied.':'Sent. Pick '+aiName()+' to continue there.')
   }).catch(function(e){if(!e||e.name!=='AbortError')openClaude(t)})}
 function saveFrames(){
   COACH.frames.forEach(function(f,i){setTimeout(function(){
@@ -1481,8 +1487,15 @@ function renderCoach(){
   $('#hsub').textContent='AI Coach';
   var pr=prog();
   var intro=ce('div','card');
-  intro.appendChild(el('<div class="ctitle"><h3>AI Coach</h3><span class="tiny">Claude</span></div>'));
-  intro.appendChild(el('<div class="muted" style="margin:4px 0 12px">Pick a question. Lift Log writes a coaching brief with your program and recent lifts, then hands it to your Claude app, so the answer comes from your Claude subscription. It draws on Mind Pump, Dr. Mike Israetel, Jeff Nippard and Jeremy Ethier.</div>'));
+  intro.appendChild(el('<div class="ctitle"><h3>AI Coach</h3><span class="tiny">'+esc(aiName())+'</span></div>'));
+  intro.appendChild(el('<div class="muted" style="margin:4px 0 10px">Pick a question. Lift Log writes a coaching brief with your program and recent lifts, then hands it to the AI app you choose, so the answer comes from your own subscription. It draws on Mind Pump, Dr. Mike Israetel, Jeff Nippard and Jeremy Ethier.</div>'));
+  intro.appendChild(el('<div class="tiny" style="font-weight:700;letter-spacing:.06em;margin-bottom:6px">YOUR AI</div>'));
+  var ai=ce('div','seg');ai.id='c-ai';ai.setAttribute('role','radiogroup');ai.style.margin='0 0 12px';
+  Object.keys(AIS).forEach(function(k){
+    var b=ce('button',coachAI()===k?'on':'');b.type='button';b.textContent=AIS[k].name;b.dataset.ai=k;
+    b.setAttribute('role','radio');b.setAttribute('aria-checked',coachAI()===k?'true':'false');
+    b.onclick=function(){var c2=coachGet();c2.ai=k;coachPut(c2);renderCoach()};ai.appendChild(b)});
+  intro.appendChild(ai);
   var qg=ce('div','qgrid');
   COACH_QS.forEach(function(q){
     var b=ce('button','qcard'+(COACH.q===q.id?' on':''));b.type='button';
@@ -1559,17 +1572,17 @@ function renderCoach(){
       tf.placeholder='e.g. How should I warm up for heavy squats?';tf.value=COACH.free;
       tf.oninput=function(){COACH.free=this.value;coachRefresh()};lf.appendChild(tf);c.appendChild(lf)}
     else{
-      var ln=ce('label','f');ln.innerHTML='<span>Anything else Claude should know? (optional)</span>';var tn=ce('input');tn.id='c-note';
+      var ln=ce('label','f');ln.innerHTML='<span>Anything else '+esc(aiName())+' should know? (optional)</span>';var tn=ce('input');tn.id='c-note';
       tn.placeholder=q==='form'?'e.g. filmed from the side, 3rd rep feels off':'e.g. old shoulder injury, 30 minutes left';
       tn.value=COACH.note;tn.oninput=function(){COACH.note=this.value;coachRefresh()};ln.appendChild(tn);c.appendChild(ln)}
     var tg=ce('div','tgls');var cx=tglBtn('Include my program and recent lifts',COACH.ctx);
     cx.onclick=function(){COACH.ctx=!COACH.ctx;renderCoach()};tg.appendChild(cx);c.appendChild(tg);
     var det=ce('details','briefbox');det.innerHTML='<summary id="c-sum"></summary><div class="brief" id="c-brief-prev"></div>';c.appendChild(det);
     var row=ce('div','row');row.style.marginTop='12px';row.style.flexWrap='wrap';
-    var sb=ce('button','btn pri wide');sb.id='c-send';sb.textContent='Send to Claude';sb.onclick=sendToClaude;
-    var ob=ce('button','btn grow');ob.id='c-open';ob.textContent='Open in Claude';ob.onclick=function(){openClaude(coachPacket())};
+    var sb=ce('button','btn pri wide');sb.id='c-send';sb.textContent='Send to '+aiName();sb.onclick=sendToClaude;
+    var ob=ce('button','btn grow');ob.id='c-open';ob.textContent='Open in '+aiName();ob.onclick=function(){openClaude(coachPacket())};
     var cb=ce('button','btn grow');cb.id='c-copy';cb.textContent='Copy brief';
-    cb.onclick=function(){copyText(coachPacket()).then(function(){toast('Brief copied. Paste it into Claude.')},function(){toast('Couldn’t copy on this phone')})};
+    cb.onclick=function(){copyText(coachPacket()).then(function(){toast('Brief copied. Paste it into '+aiName()+'.')},function(){toast('Couldn’t copy on this phone')})};
     c.appendChild(sb);row.appendChild(ob);row.appendChild(cb);
     if(q==='form'&&COACH.frames.length){var fb=ce('button','btn grow');fb.id='c-save';fb.textContent='Save frames';fb.onclick=saveFrames;row.appendChild(fb)}
     c.appendChild(row);
@@ -1580,7 +1593,7 @@ function renderCoach(){
   var ed=ce('div','card'),cg=coachGet();
   ed.appendChild(el('<details id="c-instr"><summary class="ctitle" style="cursor:pointer"><h3>Coach instructions</h3><span class="tiny">'+
     (cg.brief&&cg.brief.trim()?'Edited':'Default')+'</span></summary>'+
-    '<div class="tiny" style="margin:6px 0 8px">What Claude is told every time: the coaches to use, how to answer and how to format it. Saved on this phone.</div>'+
+    '<div class="tiny" style="margin:6px 0 8px">What your AI is told every time: the coaches to use, how to answer and how to format it. Saved on this phone.</div>'+
     '<textarea id="c-brief" rows="14"></textarea>'+
     '<div class="row" style="margin-top:10px"><button class="btn ghost grow" id="c-reset">Reset to default</button>'+
     '<button class="btn pri grow" id="c-bsave">Save</button></div></details>'));
@@ -1598,8 +1611,8 @@ function coachRefresh(){
   var o=$('#c-open');if(o&&COACH.frames.length)o.disabled=true;
   var h=$('#c-hint');if(h)h.textContent=!ok?(COACH.q==='form'&&!COACH.frames.length?'Add a video and make frames first.':
     COACH.q==='free'?'Type your question first.':'Choose an exercise first.'):
-    (COACH.frames.length?'Send to Claude shares the brief and '+COACH.frames.length+' frames; pick Claude in the share menu. Open in Claude can’t carry photos.':
-    'Send to Claude opens your phone’s share menu; pick Claude. Open in Claude starts a new chat with the brief filled in.')}
+    (COACH.frames.length?'Send to '+aiName()+' shares the brief and '+COACH.frames.length+' frames; pick '+aiName()+' in the share menu. Open in '+aiName()+' can’t carry photos.':
+    'Send to '+aiName()+' opens your phone’s share menu; pick '+aiName()+'. Open in '+aiName()+' starts a new chat with the brief filled in.')}
 
 var VIEW='today';
 function go(v){
